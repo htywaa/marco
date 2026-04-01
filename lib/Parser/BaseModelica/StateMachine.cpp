@@ -276,8 +276,8 @@ StateMachine::scan<StateMachine::State::ParsingFloatExponentSign>() {
     return std::nullopt;
   }
 
-  error = "unexpected character '" + std::to_string(current) +
-          "' in floating pointer number scan";
+  error = "unexpected character '" + std::string(1, current) +
+        "' in floating pointer number scan";
   state = State::Normal;
   return makeToken(TokenKind::Error, getError());
 }
@@ -405,7 +405,7 @@ StateMachine::scan<StateMachine::State::ParsingElementWiseSymbol>() {
     return makeToken(TokenKind::PowEW);
   }
 
-  error = "unexpected character '" + std::to_string(current) + "'";
+  error = "unexpected character '" + std::string(1, current) + "'";
   return makeToken(TokenKind::Error, getError());
 }
 
@@ -419,7 +419,7 @@ StateMachine::scan<StateMachine::State::ParsingEqualSymbol>() {
     return makeToken(TokenKind::Equal);
   }
 
-  error = "unexpected character '" + std::to_string(current) + "'";
+  error = "unexpected character '" + std::string(1, current) + "'";
   return makeToken(TokenKind::Error, getError());
 }
 
@@ -437,7 +437,7 @@ StateMachine::scan<StateMachine::State::ParsingLessSymbol>() {
     return makeToken(TokenKind::LessEqual);
   }
 
-  error = "unexpected character '" + std::to_string(current) + "'";
+  error = "unexpected character '" + std::string(1, current) + "'";
   return makeToken(TokenKind::Error, getError());
 }
 
@@ -451,7 +451,7 @@ StateMachine::scan<StateMachine::State::ParsingGreaterSymbol>() {
     return makeToken(TokenKind::GreaterEqual);
   }
 
-  error = "unexpected character '" + std::to_string(current) + "'";
+  error = "unexpected character '" + std::string(1, current) + "'";
   return makeToken(TokenKind::Error, getError());
 }
 
@@ -465,7 +465,7 @@ StateMachine::scan<StateMachine::State::ParsingColonSymbol>() {
     return makeToken(TokenKind::AssignmentOperator);
   }
 
-  error = "unexpected character '" + std::to_string(current) + "'";
+  error = "unexpected character '" + std::string(1, current) + "'";
   return makeToken(TokenKind::Error, getError());
 }
 
@@ -625,7 +625,7 @@ std::optional<Token> StateMachine::trySymbolScan() {
     return makeToken(TokenKind::EqualityOperator);
   }
 
-  error = "Unexpected character " + std::to_string(current);
+  error = "Unexpected character '" + std::string(1, current) + "'";
   return makeToken(TokenKind::Error, getError());
 }
 

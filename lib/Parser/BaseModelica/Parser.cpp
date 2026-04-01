@@ -71,11 +71,19 @@ void Parser::emitUnexpectedTokenError(const Token &found, TokenKind expected) {
   auto &diags = *diagnosticsEngine;
   auto location = convertLocation(found.getLocation());
 
+  // 提取精准的行列号
+  auto rawLoc = found.getLocation().begin;
+  std::string locInfo = " at line " + std::to_string(rawLoc.line) + 
+                        ", col " + std::to_string(rawLoc.column);
+
+  // 注册并抛出自定义错误（利用上面改好的 toString(found) 输出实际字符）
   auto diagID =
       diags.getCustomDiagID(clang::DiagnosticsEngine::Error,
-                            "Unexpected token: found '%0' instead of '%1'");
+                            "Unexpected token: found '%0' instead of '%1'%2");
 
-  diags.Report(location, diagID) << toString(found) << toString(expected);
+  diags.Report(location, diagID) << toString(found) 
+                                 << toString(expected) 
+                                 << locInfo;
 }
 
 void Parser::emitUnexpectedIdentifierError(const SourceRange &location,
@@ -601,33 +609,39 @@ ParseResult<std::unique_ptr<ASTNode>> Parser::parseEquation() {
 ParseResult<std::unique_ptr<ASTNode>> Parser::parseStatement() {
   if (lookahead[0].isa<TokenKind::If>()) {
     TRY(statement, parseIfStatement());
+    accept<TokenKind::String>();
     return std::move(*statement);
   }
 
   if (lookahead[0].isa<TokenKind::For>()) {
     TRY(statement, parseForStatement());
+    accept<TokenKind::String>();
     return std::move(*statement);
   }
 
   if (lookahead[0].isa<TokenKind::While>()) {
     TRY(statement, parseWhileStatement());
+    accept<TokenKind::String>();
     return std::move(*statement);
   }
 
   if (lookahead[0].isa<TokenKind::When>()) {
     TRY(statement, parseWhenStatement());
+    accept<TokenKind::String>();
     return std::move(*statement);
   }
 
   if (lookahead[0].isa<TokenKind::Break>()) {
     EXPECT(TokenKind::Break);
     auto result = std::make_unique<BreakStatement>(getLocation());
+    accept<TokenKind::String>();
     return static_cast<std::unique_ptr<ASTNode>>(std::move(result));
   }
 
   if (lookahead[0].isa<TokenKind::Return>()) {
     EXPECT(TokenKind::Return);
     auto result = std::make_unique<ReturnStatement>(getLocation());
+    accept<TokenKind::String>();
     return static_cast<std::unique_ptr<ASTNode>>(std::move(result));
   }
 
@@ -654,6 +668,7 @@ ParseResult<std::unique_ptr<ASTNode>> Parser::parseStatement() {
     auto result = std::make_unique<AssignmentStatement>(loc);
     result->setDestinations(std::move(destinationsTuple));
     result->setExpression(std::move(call));
+    accept<TokenKind::String>();
     return static_cast<std::unique_ptr<ASTNode>>(std::move(result));
   }
 
@@ -675,6 +690,7 @@ ParseResult<std::unique_ptr<ASTNode>> Parser::parseStatement() {
       result->setCall(std::move(call));
     }
 
+    accept<TokenKind::String>();
     return static_cast<std::unique_ptr<ASTNode>>(std::move(result));
   }
 
@@ -686,6 +702,7 @@ ParseResult<std::unique_ptr<ASTNode>> Parser::parseStatement() {
   auto result = std::make_unique<AssignmentStatement>(loc);
   result->setDestinations(std::move(*destination));
   result->setExpression(std::move(*expression));
+  accept<TokenKind::String>();
   return static_cast<std::unique_ptr<ASTNode>>(std::move(result));
 }
 

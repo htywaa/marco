@@ -561,6 +561,7 @@ bool CallLowerer::isBuiltInFunction(
       .Case("sinh", true)
       .Case("size", true)
       .Case("sqrt", true)
+      .Case("String", true)
       .Case("sum", true)
       .Case("symmetric", true)
       .Case("tan", true)
@@ -703,6 +704,10 @@ CallLowerer::dispatchBuiltInFunctionCall(const ast::bmodelica::Call &call) {
 
   if (callee == "sqrt") {
     return sqrt(call);
+  }
+
+  if (callee == "String") {
+    return stringCast(call);
   }
 
   if (callee == "sum") {
@@ -2175,17 +2180,9 @@ CallLowerer::builtinAssert(const ast::bmodelica::Call &call) {
     if (!level.starts_with("AssertionLevel.")) {
       return AssertionLevel::Error;
     }
-
     level = level.drop_front(15);
-
-    if (level == "warning") {
-      return AssertionLevel::Warning;
-    }
-
-    if (level == "error") {
-      return AssertionLevel::Error;
-    }
-
+    if (level == "warning") return AssertionLevel::Warning;
+    if (level == "error") return AssertionLevel::Error;
     return AssertionLevel::Error;
   };
 
@@ -2204,21 +2201,9 @@ CallLowerer::builtinAssert(const ast::bmodelica::Call &call) {
     }
   }
 
-  auto *messageArg =
-      call.getArgument(1)->cast<ast::bmodelica::ExpressionFunctionArgument>();
+  mlir::Location loc = this->loc(call.getLocation());
 
-  auto messageStr = messageArg->getExpression()
-                        ->cast<ast::bmodelica::Constant>()
-                        ->as<std::string>();
-
-  // Create the operation.
-  auto assertOp = builder().create<AssertOp>(loc(call.getLocation()),
-                                             messageStr, assertionLevel);
-
-  mlir::OpBuilder::InsertionGuard guard(builder());
-  builder().createBlock(&assertOp.getConditionRegion());
-
-  // Lower the condition.
+  // 1. Lower the condition OUTSIDE the if (it must be evaluated)
   auto *conditionArg =
       call.getArgument(0)->cast<ast::bmodelica::ExpressionFunctionArgument>();
 
@@ -2236,7 +2221,72 @@ CallLowerer::builtinAssert(const ast::bmodelica::Call &call) {
         condition);
   }
 
-  builder().create<YieldOp>(assertOp.getLoc(), condition);
+  // 2. Create the IF operation: "if (!condition)"
+  // We need to invert the condition because we only want to evaluate the 
+  // message and execute the assert IF THE CONDITION FAILS.
+  mlir::Value notCondition = builder().create<NotOp>(loc, condition.getType(), condition);
+
+  // Create an IfOp without an else region.
+  auto ifOp = builder().create<IfOp>(loc, notCondition, /*withElseRegion=*/false);
+
+  // 3. Populate the THEN block safely
+  mlir::OpBuilder::InsertionGuard guard(builder());
+  mlir::Block *thenBlock;
+  // 安全检查：如果 builder 已经创建了块，我们就直接使用第一个块；否则创建一个
+  if (ifOp.getThenRegion().empty()) {
+    thenBlock = builder().createBlock(&ifOp.getThenRegion());
+  } else {
+    thenBlock = &ifOp.getThenRegion().front();
+    builder().setInsertionPointToEnd(thenBlock);
+  }
+  
+  auto *messageArg =
+      call.getArgument(1)->cast<ast::bmodelica::ExpressionFunctionArgument>();
+
+  std::optional<std::string> staticMessage;
+  mlir::Value dynamicMessage;
+
+  if (auto constantExpr = messageArg->getExpression()->dyn_cast<ast::bmodelica::Constant>()) {
+    staticMessage = constantExpr->as<std::string>();
+  } else {
+    std::optional<Results> msgResults = lower(*messageArg->getExpression());
+    if (!msgResults || msgResults->size() != 1) {
+      return std::nullopt;
+    }
+    dynamicMessage = (*msgResults)[0].get((*msgResults)[0].getLoc());
+  }
+
+  AssertOp assertOp;
+  if (staticMessage.has_value()) {
+    assertOp = builder().create<AssertOp>(
+        loc,
+        builder().getStringAttr(staticMessage.value()),
+        assertionLevel,
+        /*messageValue=*/mlir::Value());
+  } else {
+    assertOp = builder().create<AssertOp>(
+        loc,
+        /*message=*/mlir::StringAttr(), 
+        assertionLevel,
+        /*messageValue=*/dynamicMessage);
+  }
+
+  // Populate AssertOp's conditionRegion (yield false)
+  if (assertOp.getConditionRegion().empty()) {
+    builder().createBlock(&assertOp.getConditionRegion());
+  } else {
+    builder().setInsertionPointToEnd(&assertOp.getConditionRegion().front());
+  }
+  mlir::Value falseConstant = builder().create<ConstantOp>(
+      loc, BooleanAttr::get(builder().getContext(), false));
+  builder().create<YieldOp>(loc, falseConstant);
+
+  // 注意：这里我们不再向 thenBlock 添加 bmodelica.yield
+  // 因为 IfOp 具有 NoTerminator 属性，强行添加会导致 CFG 转换报错。
+
+  // 恢复插入点到 if 语句之后
+  builder().setInsertionPointAfter(ifOp);
+
   return Results();
 }
 
@@ -2301,4 +2351,29 @@ std::optional<Results> CallLowerer::reduction(const ast::bmodelica::Call &call,
   builder().create<YieldOp>(result.getLoc(), result);
   return Reference::ssa(builder(), reductionOp.getResult());
 }
+std::optional<Results> CallLowerer::stringCast(const ast::bmodelica::Call &call) {
+  assert(
+      call.getCallee()->cast<ast::bmodelica::ComponentReference>()->getName() ==
+      "String");
+
+  constexpr unsigned int expectedNumArgs = 1;
+  if (call.getNumOfArguments() != expectedNumArgs) {
+    emitErrorNumArguments("String", call.getLocation(), call.getNumOfArguments(),
+                          expectedNumArgs);
+    return std::nullopt;
+  }
+
+  llvm::SmallVector<mlir::Value, 1> args;
+  if (!lowerBuiltInFunctionArgs(call, args)) {
+    return std::nullopt;
+  }
+  // 假设你在 BaseModelicaTypes 中定义的 StringType 可以这样获取
+  mlir::Type resultType = StringType::get(builder().getContext());
+
+  // 生成我们在 td 中定义好的 string_cast 算子
+  mlir::Value result = builder().create<StringCastOp>(
+      loc(call.getLocation()), resultType, args[0]);
+
+  return Reference::ssa(builder(), result);
+} 
 } // namespace marco::codegen::lowering::bmodelica

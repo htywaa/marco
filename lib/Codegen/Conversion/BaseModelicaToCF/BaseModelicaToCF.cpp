@@ -585,6 +585,13 @@ BaseModelicaToCFConversionPass::createCFG(mlir::RewriterBase &rewriter, IfOp op,
     // Erase the operation.
     rewriter.eraseOp(op);
 
+    // ================= 补上丢失的 Then 分支递归 ================= 
+    if (mlir::failed(recurse(rewriter, thenFirst, thenLast, loopExitBlock,
+                             functionReturnBlock))) {
+      return mlir::failure();
+    }
+    // ============================================================ 
+
     if (mlir::failed(recurse(rewriter, elseFirst, elseLast, loopExitBlock,
                              functionReturnBlock))) {
       return mlir::failure();
@@ -642,6 +649,12 @@ BaseModelicaToCFConversionPass::createCFG(mlir::RewriterBase &rewriter,
 
   // Branch back to the "condition" region.
   rewriter.setInsertionPointToEnd(bodyLast);
+
+  // 【修复】在追加 cf.br 之前，必须先擦除原本由于 AST 下调产生的 yield 终结符
+  if (auto yieldOp = mlir::dyn_cast<YieldOp>(bodyLast->back())) {
+    rewriter.eraseOp(yieldOp);
+  }
+  
   rewriter.create<mlir::cf::BranchOp>(op->getLoc(), conditionFirst);
 
   // Erase the operation.

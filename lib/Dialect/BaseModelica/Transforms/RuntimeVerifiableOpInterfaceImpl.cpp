@@ -17,7 +17,7 @@ void verifyArgumentIsPositive(mlir::OpBuilder &builder, mlir::Location loc,
                               mlir::Value arg, bool strictComparison,
                               llvm::StringRef message) {
   auto assertOp = builder.create<AssertOp>(loc, builder.getStringAttr(message),
-                                           AssertionLevel::Error);
+                                           AssertionLevel::Error,mlir::Value());
 
   mlir::OpBuilder::InsertionGuard guard(builder);
   builder.createBlock(&assertOp.getConditionRegion());
@@ -39,7 +39,7 @@ void verifyArgumentIsPositive(mlir::OpBuilder &builder, mlir::Location loc,
 void verifyArgumentIsNotZero(mlir::OpBuilder &builder, mlir::Location loc,
                              mlir::Value arg, llvm::StringRef message) {
   auto assertOp = builder.create<AssertOp>(loc, builder.getStringAttr(message),
-                                           AssertionLevel::Error);
+                                           AssertionLevel::Error,mlir::Value());
 
   mlir::OpBuilder::InsertionGuard guard(builder);
   builder.createBlock(&assertOp.getConditionRegion());
@@ -56,7 +56,7 @@ void verifyArgumentIsBetween(mlir::OpBuilder &builder, mlir::Location loc,
                              bool strictLowerBound, double upperBound,
                              bool strictUpperBound, llvm::StringRef message) {
   auto assertOp = builder.create<AssertOp>(loc, builder.getStringAttr(message),
-                                           AssertionLevel::Error);
+                                           AssertionLevel::Error,mlir::Value());  
 
   mlir::OpBuilder::InsertionGuard guard(builder);
   builder.createBlock(&assertOp.getConditionRegion());
@@ -98,7 +98,7 @@ void verifyIndexedAccess(mlir::OpBuilder &builder, mlir::Location loc,
     mlir::Value index = indices[dim];
 
     auto assertOp = builder.create<AssertOp>(
-        loc, builder.getStringAttr(message), AssertionLevel::Error);
+        loc, builder.getStringAttr(message), AssertionLevel::Error,mlir::Value());
 
     mlir::OpBuilder::InsertionGuard guard(builder);
     builder.createBlock(&assertOp.getConditionRegion());
@@ -200,7 +200,7 @@ struct TensorInsertSliceOpRuntimeVerifier
 
       auto assertOp = builder.create<AssertOp>(
           loc, builder.getStringAttr("incompatible shapes"),
-          AssertionLevel::Error);
+          AssertionLevel::Error,mlir::Value());
 
       mlir::OpBuilder::InsertionGuard guard(builder);
       builder.createBlock(&assertOp.getConditionRegion());
@@ -223,7 +223,7 @@ struct TensorInsertSliceOpRuntimeVerifier
     while (sourceDimension < sourceRank) {
       auto assertOp = builder.create<AssertOp>(
           loc, builder.getStringAttr("incompatible shapes"),
-          AssertionLevel::Error);
+          AssertionLevel::Error,mlir::Value());
 
       mlir::OpBuilder::InsertionGuard guard(builder);
       builder.createBlock(&assertOp.getConditionRegion());
@@ -264,7 +264,7 @@ struct TensorViewOpRuntimeVerifier
 
         auto assertOp = builder.create<AssertOp>(
             loc, builder.getStringAttr("index out of bounds"),
-            AssertionLevel::Error);
+            AssertionLevel::Error,mlir::Value());
 
         mlir::OpBuilder::InsertionGuard guard(builder);
         builder.createBlock(&assertOp.getConditionRegion());
@@ -281,7 +281,7 @@ struct TensorViewOpRuntimeVerifier
       } else {
         auto assertOp = builder.create<AssertOp>(
             loc, builder.getStringAttr("index out of bounds"),
-            AssertionLevel::Error);
+            AssertionLevel::Error,mlir::Value());
 
         mlir::OpBuilder::InsertionGuard guard(builder);
         builder.createBlock(&assertOp.getConditionRegion());
@@ -332,7 +332,7 @@ struct DimOpRuntimeVerifier
         loc,
         builder.getStringAttr(
             "the requested dimension is higher than the rank"),
-        AssertionLevel::Error);
+        AssertionLevel::Error,mlir::Value());
 
     mlir::OpBuilder::InsertionGuard guard(builder);
     builder.createBlock(&assertOp.getConditionRegion());
@@ -598,7 +598,7 @@ struct SizeOpRuntimeVerifier
 
       auto assertOp = builder.create<AssertOp>(
           loc, builder.getStringAttr("dimension index out of bounds"),
-          AssertionLevel::Error);
+          AssertionLevel::Error,mlir::Value());
 
       mlir::OpBuilder::InsertionGuard guard(builder);
       builder.createBlock(&assertOp.getConditionRegion());

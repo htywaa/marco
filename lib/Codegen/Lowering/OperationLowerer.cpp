@@ -139,6 +139,33 @@ OperationLowerer::add(const ast::bmodelica::Operation &operation) {
   }
   assert(args.size() >= 2);
 
+  // 【修复点1】：解决偏科问题，只要有任意一个操作数是 StringType，就强制走字符串拼接流程
+  bool hasString = llvm::any_of(args, [](mlir::Value v) {
+    return mlir::isa<StringType>(v.getType());
+  });
+
+  if (hasString) {
+    mlir::Value result = args[0];
+    
+    // 【智能容错】：如果左边不是字符串，自动补充运行时类型转换算子 (StringCastOp)
+    if (!mlir::isa<StringType>(result.getType())) {
+      result = builder().create<StringCastOp>(
+          location, StringType::get(builder().getContext()), result);
+    }
+
+    for (size_t i = 1; i < args.size(); ++i) {
+      mlir::Value nextArg = args[i];
+      // 【智能容错】：如果右边不是字符串，自动补充运行时类型转换算子
+      if (!mlir::isa<StringType>(nextArg.getType())) {
+        nextArg = builder().create<StringCastOp>(
+            location, StringType::get(builder().getContext()), nextArg);
+      }
+      result = builder().create<StringConcatOp>(location, result.getType(), result, nextArg);
+    }
+    return Reference::ssa(builder(), result);
+  }
+
+  // 【修复点2】：修复原有数值加法逻辑中的致命死循环和越界读取
   llvm::SmallVector<mlir::Value, 2> current;
   current.push_back(args[0]);
   current.push_back(args[1]);
@@ -148,8 +175,8 @@ OperationLowerer::add(const ast::bmodelica::Operation &operation) {
 
   for (size_t i = 2; i < args.size(); ++i) {
     current.clear();
-    args.push_back(result);
-    args.push_back(args[i]);
+    current.push_back(result);   // 修改为 current，而不是 args
+    current.push_back(args[i]);  // 修改为 current，而不是 args
     result = builder().create<AddOp>(location, current[0], current[1]);
   }
 
@@ -217,8 +244,8 @@ OperationLowerer::multiply(const ast::bmodelica::Operation &operation) {
 
   for (size_t i = 2; i < args.size(); ++i) {
     current.clear();
-    args.push_back(result);
-    args.push_back(args[i]);
+    current.push_back(result);
+    current.push_back(args[i]);
 
     result = builder().create<MulOp>(location, current[0], current[1]);
   }
@@ -414,9 +441,16 @@ OperationLowerer::logicalAnd(const ast::bmodelica::Operation &operation) {
   if (!lowerArgs(operation, args)) {
     return std::nullopt;
   }
-  assert(args.size() == 2);
+  
+  // 允许参数数量大于等于 2
+  assert(args.size() >= 2);
 
+  // 像加法和乘法那样，依次将后面的操作数 fold 进去
   mlir::Value result = builder().create<AndOp>(location, args[0], args[1]);
+  for (size_t i = 2; i < args.size(); ++i) {
+    result = builder().create<AndOp>(location, result, args[i]);
+  }
+
   return Reference::ssa(builder(), result);
 }
 
@@ -442,9 +476,15 @@ OperationLowerer::logicalOr(const ast::bmodelica::Operation &operation) {
   if (!lowerArgs(operation, args)) {
     return std::nullopt;
   }
-  assert(args.size() == 2);
+  
+  // 允许参数数量大于等于 2
+  assert(args.size() >= 2);
 
   mlir::Value result = builder().create<OrOp>(location, args[0], args[1]);
+  for (size_t i = 2; i < args.size(); ++i) {
+    result = builder().create<OrOp>(location, result, args[i]);
+  }
+
   return Reference::ssa(builder(), result);
 }
 

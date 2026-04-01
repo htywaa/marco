@@ -43,11 +43,13 @@ void AggressiveLICMPass::runOnOperation() {
           memoryEffectInterface.getEffectsOnResource(
               mlir::SideEffects::DefaultResource::get(), effects);
 
+          // 只要这个指令有 Write (写) 或者 Read (读) 的副作用，绝对不允许外提！
+          // 这样做允许像 Allocate 等安全操作被外提，但死死看住了访存指令。
           return llvm::none_of(effects,
                                [](const mlir::SideEffects::EffectInstance<
                                    mlir::MemoryEffects::Effect> &effect) {
-                                 return llvm::isa<mlir::MemoryEffects::Write>(
-                                     effect.getEffect());
+                                 return llvm::isa<mlir::MemoryEffects::Write>(effect.getEffect()) ||
+                                        llvm::isa<mlir::MemoryEffects::Read>(effect.getEffect());
                                });
         },
         [&](mlir::Operation *op, mlir::Region *) {

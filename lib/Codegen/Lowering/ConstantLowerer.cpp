@@ -11,7 +11,10 @@ std::optional<Results>
 ConstantLowerer::lower(const ast::bmodelica::Constant &constant) {
   mlir::Location location = loc(constant.getLocation());
   mlir::TypedAttr attribute = constant.visit(*this);
-  auto result = builder().create<ConstantOp>(location, attribute);
+  
+  mlir::Type resultType = attribute.getType();
+
+  auto result = builder().create<ConstantOp>(location, resultType, attribute);
   return Reference::ssa(builder(), result);
 }
 
@@ -28,7 +31,7 @@ mlir::TypedAttr ConstantLowerer::operator()(double value) {
 }
 
 mlir::TypedAttr ConstantLowerer::operator()(std::string value) {
-  llvm_unreachable("Unsupported constant type");
-  return nullptr;
+  mlir::Type stringType = StringType::get(builder().getContext());
+  return mlir::StringAttr::get(value, stringType);
 }
 } // namespace marco::codegen::lowering::bmodelica

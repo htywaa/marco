@@ -826,6 +826,90 @@ struct StoreOpInterface
   }
 };
 
+// =====================================================================
+// 实现 ComponentGetOp 的求导接口
+// =====================================================================
+struct ComponentGetOpInterface
+    : public DerivableOpInterface::ExternalModel<ComponentGetOpInterface,
+                                                 ComponentGetOp> {
+  mlir::LogicalResult
+  createPartialDerivative(mlir::Operation *op, mlir::OpBuilder &builder,
+                          mlir::SymbolTableCollection &symbolTableCollection,
+                          State &state) const {
+    return createDerivative(op, builder, state);
+  }
+
+  mlir::LogicalResult
+  createTimeDerivative(mlir::Operation *op, mlir::OpBuilder &builder,
+                       mlir::SymbolTableCollection &symbolTableCollection,
+                       State &state, bool deriveDependencies) const {
+    auto castedOp = mlir::cast<ComponentGetOp>(op);
+
+    if (deriveDependencies) {
+      if (mlir::failed(createValueTimeDerivative(builder, symbolTableCollection,
+                                                 state, castedOp.getVariable()))) {
+        return mlir::failure();
+      }
+    }
+
+    return createDerivative(op, builder, state);
+  }
+
+  mlir::LogicalResult
+  createDerivative(mlir::Operation *op, mlir::OpBuilder &builder,
+                   State &state) const {
+    auto castedOp = mlir::cast<ComponentGetOp>(op);
+
+    mlir::OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPointAfter(castedOp);
+
+    // 获取 Record/Struct 本身的导数
+    auto derivedVariable = state.getDerivative(castedOp.getVariable());
+
+    if (derivedVariable) {
+      // 成功获取到记录的导数，生成获取导数结构体中同名组件的操作
+      auto derivedOp = builder.create<ComponentGetOp>(
+          castedOp.getLoc(), castedOp.getResult().getType(),
+          *derivedVariable, castedOp.getComponentNameAttr());
+
+      state.mapDerivative(castedOp, derivedOp);
+    } else if (state.getOptions().unknowVariablesAsConstants) {
+      // 如果记录不参与求导（例如标记了 noDerivative = 'properties'），视为常数0处理
+      auto derivableType = mlir::dyn_cast<DerivableTypeInterface>(
+          castedOp.getResult().getType());
+
+      if (!derivableType) {
+        return mlir::failure();
+      }
+
+      auto derivedType = derivableType.derive();
+
+      if (mlir::failed(derivedType)) {
+        return mlir::failure();
+      }
+
+      auto materializableType =
+          mlir::dyn_cast<ConstantMaterializableTypeInterface>(*derivedType);
+
+      if (!materializableType) {
+        return mlir::failure();
+      }
+
+      mlir::Value zero = materializableType.materializeIntConstant(
+          builder, castedOp.getLoc(), 0);
+
+      state.mapDerivative(castedOp, zero);
+    } else {
+      // 无法获取且不允许视为常数时抛出异常
+      mlir::emitError(castedOp.getLoc()) << "Can't get derivative for ComponentGetOp";
+      return mlir::failure();
+    }
+
+    return mlir::success();
+  }
+};
+// =====================================================================
+
 struct VariableGetOpInterface
     : public DerivableOpInterface::ExternalModel<VariableGetOpInterface,
                                                  VariableGetOp> {
@@ -3313,11 +3397,77 @@ struct CallOpInterface
                        State &state, bool deriveDependencies) const {
     auto castedOp = mlir::cast<CallOp>(op);
 
+    // 1. 如果需要，先对该函数调用的所有参数（依赖项）进行时间求导
+    if (deriveDependencies) {
+      for (mlir::Value arg : castedOp.getArgs()) {
+        if (mlir::failed(createValueTimeDerivative(
+                builder, symbolTableCollection, state, arg))) {
+          return mlir::failure();
+        }
+      }
+    }
+
     mlir::OpBuilder::InsertionGuard guard(builder);
     builder.setInsertionPointAfter(castedOp);
 
-    llvm_unreachable("CallOp time derivative is not implemented yet");
-    return mlir::failure();
+    // 2. 解析当前调用的原函数 (Callee)
+    auto moduleOp = castedOp->getParentOfType<mlir::ModuleOp>();
+    auto calleeOp =
+        resolveSymbol(moduleOp, symbolTableCollection, castedOp.getCallee());
+
+    if (!calleeOp) {
+      castedOp.emitOpError()
+          << "Can't get callee '" << castedOp.getCallee() << "' to be derived";
+      return mlir::failure();
+    }
+
+    auto functionOp = mlir::dyn_cast<FunctionOp>(calleeOp);
+
+    if (!functionOp) {
+      castedOp.emitOpError()
+          << "Can't derive function call, " << castedOp.getCallee()
+          << " is not a compatible function type";
+      return mlir::failure();
+    }
+
+    // 3. 核心：调用 createFunctionTimeDerivative 获取/生成带有时间求导的新函数
+    auto derivedFunctionOp = createFunctionTimeDerivative(
+        builder, symbolTableCollection, state, functionOp);
+
+    if (!derivedFunctionOp) {
+      castedOp.emitOpError() << "Can't create callee time derivative";
+      return mlir::failure();
+    }
+
+    // 4. 为求导后的函数准备参数
+    // 在 Modelica 语义中，导数函数通常需要传入原参数以及这些参数的导数：(x, dx)
+    llvm::SmallVector<mlir::Value, 4> args;
+
+    // 4.1 压入原始参数
+    for (auto arg : castedOp.getArgs()) {
+      args.push_back(arg);
+    }
+
+    // 4.2 压入原始参数对应的时间导数值
+    for (auto arg : castedOp.getArgs()) {
+      auto derivedArg = getDerivative(state, arg);
+
+      if (!derivedArg) {
+        castedOp.emitOpError() << "Missing derivative for argument";
+        return mlir::failure();
+      }
+
+      args.push_back(*derivedArg);
+    }
+
+    // 5. 生成对求导后函数的 Call 操作
+    auto derivedOp =
+        builder.create<CallOp>(castedOp.getLoc(), *derivedFunctionOp, args);
+
+    // 6. 将新函数调用的结果映射为原调用的导数结果
+    state.mapDerivatives(castedOp.getResults(), derivedOp.getResults());
+    
+    return mlir::success();
   }
 
   std::optional<FunctionOp> createFunctionPartialDerivative(
@@ -3417,6 +3567,8 @@ void registerDerivableOpInterfaceExternalModels(
     // Variable operations.
     VariableGetOp::attachInterface<::VariableGetOpInterface>(*context);
     VariableSetOp::attachInterface<::VariableSetOpInterface>(*context);
+    // [新增代码] 注册 ComponentGetOp 接口
+    ComponentGetOp::attachInterface<::ComponentGetOpInterface>(*context);
 
     // Qualified variable operations.
     QualifiedVariableGetOp::attachInterface<::QualifiedVariableGetOpInterface>(*context);

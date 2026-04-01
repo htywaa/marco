@@ -75,6 +75,12 @@ def BaseModelicaRealAttr :
         "::mlir::bmodelica::RealAttr::get($_builder.getContext(), $0)";
 }
 
+// ----------------------【新增：String 类型约束】----------------------
+// BaseModelica String type.
+def BaseModelicaString :
+    Type<CPred<"mlir::isa<::mlir::bmodelica::StringType>($_self)">,
+         "string", "::mlir::bmodelica::StringType">;
+
 // BaseModelica Array type.
 def BaseModelicaArray :
     Type<CPred<"mlir::isa<::mlir::bmodelica::ArrayType>($_self)">,
@@ -3317,21 +3323,32 @@ def BaseModelica_AssertOp : BaseModelica_Op<"assert",
         Takes in an expression that should yield a boolean truth value.
         The `level` attribute specifies the assertion level: 0 indicates
         a warning while 1 indicates an error.
+        The message can be either a static attribute `message` or a 
+        dynamic value `messageValue`.
 
-        Example:
-
+        Example with static message:
         ```mlir
         bmodelica.assert {level = 1 : i64, message = "message"} {
             ...
-            %condition = ...
             bmodelica.yield %condition : !bmodelica.bool
         }
+        ```
+
+        Example with dynamic message:
+        ```mlir
+        bmodelica.assert %dynamic_msg {level = 1 : i64} {
+            ...
+            bmodelica.yield %condition : !bmodelica.bool
+        } : !bmodelica.string
         ```
     }];
 
     let arguments = (ins
-        StrAttr:$message,
-        AssertionLevel:$level);
+        // 将静态 message 改为可选属性
+        OptionalAttr<StrAttr>:$message,
+        AssertionLevel:$level,
+        // 新增动态 message 操作数
+        Optional<BaseModelicaString>:$messageValue);
 
     let results = (outs);
 
@@ -3339,10 +3356,14 @@ def BaseModelica_AssertOp : BaseModelica_Op<"assert",
         SizedRegion<1>:$conditionRegion
     );
 
-    let assemblyFormat = "attr-dict-with-keyword $conditionRegion";
+    // 修改汇编格式，使其能解析可选的 messageValue 操作数和它的类型
+    let assemblyFormat = "($messageValue^ `:` type($messageValue))? attr-dict-with-keyword $conditionRegion";
+    
+    // 增加一个校验器，用于确保 message 和 messageValue 有且仅有一个存在
+    let hasVerifier = 1;
 }
 
-def Modelica_ReductionOp : BaseModelica_Op<"reduction", [SingleBlock]>
+def Modelica_ReductionOp : BaseModelica_Op<"reduction", [SingleBlock, RecursiveMemoryEffects]>
 {
     let summary = "Iteration space reduction.";
 
@@ -3608,7 +3629,7 @@ def BaseModelica_OperatorRecordOp : BaseModelica_Op<"operator_record",
 
 def BaseModelica_StartOp : BaseModelica_Op<"start",
     [ParentOneOf<["ModelOp"]>,
-    SingleBlockImplicitTerminator<"YieldOp">]>
+    SingleBlockImplicitTerminator<"YieldOp">, RecursiveMemoryEffects]>
 {
     let summary = "Start attribute of a variable";
 
@@ -3654,7 +3675,7 @@ def BaseModelica_StartOp : BaseModelica_Op<"start",
 
 def BaseModelica_DefaultOp : BaseModelica_Op<"default",
     [ParentOneOf<["FunctionOp"]>,
-    SingleBlockImplicitTerminator<"YieldOp">]>
+    SingleBlockImplicitTerminator<"YieldOp">, RecursiveMemoryEffects]>
 {
     let summary = "Default attribute of a variable.";
 
@@ -3718,7 +3739,7 @@ def Modelica_TimeOp : BaseModelica_Op<"time", []>
 }
 
 def BaseModelica_BindingEquationOp : BaseModelica_Op<"binding_equation",
-    [HasParent<"ModelOp">]>
+    [HasParent<"ModelOp">, RecursiveMemoryEffects]>
 {
     let summary = "Binding equation.";
 
@@ -3745,7 +3766,7 @@ def BaseModelica_BindingEquationOp : BaseModelica_Op<"binding_equation",
 
 def BaseModelica_ForEquationOp : BaseModelica_Op<"for_equation",
     [ParentOneOf<["DynamicOp", "InitialOp", "ForEquationOp"]>,
-    NoTerminator]>
+    NoTerminator, RecursiveMemoryEffects]>
 {
     let summary = "Loop defining more equation through a for loop.";
 
@@ -4080,7 +4101,7 @@ def BaseModelica_EquationCallOp : BaseModelica_Op<"equation_call", []>
 def BaseModelica_InitialOp : BaseModelica_Op<"initial",
     [ParentOneOf<["ModelOp", "ScheduleOp"]>,
     SingleBlock,
-    NoTerminator]>
+    NoTerminator, RecursiveMemoryEffects]>
 {
     let arguments = (ins);
     let results = (outs);
@@ -4110,7 +4131,7 @@ def BaseModelica_InitialOp : BaseModelica_Op<"initial",
 def BaseModelica_DynamicOp : BaseModelica_Op<"dynamic",
     [ParentOneOf<["ModelOp", "ScheduleOp"]>,
     SingleBlock,
-    NoTerminator]>
+    NoTerminator, RecursiveMemoryEffects]>
 {
     let arguments = (ins);
     let results = (outs);
@@ -4140,7 +4161,7 @@ def BaseModelica_DynamicOp : BaseModelica_Op<"dynamic",
 def BaseModelica_AbstractEquationOp : BaseModelica_Op<"abstract_equation",
     [ParentOneOf<["SCCOp"]>,
     SingleBlock,
-    NoTerminator]>
+    NoTerminator, RecursiveMemoryEffects]>
 {
     let arguments = (ins
         VariablesListProperty:$writtenVariables,
@@ -4309,7 +4330,7 @@ def BaseModelica_SCCGroupOp : BaseModelica_Op<"scc_group",
     [ParentOneOf<["ModelOp", "ScheduleOp", "InitialOp", "DynamicOp"]>,
     DeclareOpInterfaceMethods<RegionKindInterface>,
     SingleBlock,
-    NoTerminator]>
+    NoTerminator, RecursiveMemoryEffects]>
 {
     let arguments = (ins);
 
@@ -4332,7 +4353,7 @@ def BaseModelica_SCCOp : BaseModelica_Op<"scc",
     [ParentOneOf<["InitialOp", "DynamicOp", "ScheduleOp", "SCCGroupOp"]>,
     DeclareOpInterfaceMethods<RegionKindInterface>,
     SingleBlock,
-    NoTerminator]>
+    NoTerminator, RecursiveMemoryEffects]>
 {
     let arguments = (ins
         DefaultValuedAttr<BoolAttr, "false">:$cycle);
@@ -4359,7 +4380,7 @@ def BaseModelica_SCCOp : BaseModelica_Op<"scc",
 
 def BaseModelica_EquationOp : BaseModelica_Op<"equation",
     [ParentOneOf<["DynamicOp", "InitialOp", "ForEquationOp"]>,
-    SingleBlock]>
+    SingleBlock, RecursiveMemoryEffects]>
 {
     let summary = "Equation.";
 
@@ -4937,7 +4958,7 @@ def BaseModelica_ScheduleOp : BaseModelica_Op<"schedule",
     [ParentOneOf<["ModelOp"]>,
     Symbol,
     SingleBlock,
-    NoTerminator]>
+    NoTerminator, RecursiveMemoryEffects]>
 {
     let summary = "List of assignments derived from equations.";
 
@@ -5149,7 +5170,7 @@ def BaseModelica_ReturnOp : BaseModelica_Op<"return", [Terminator]>
     let assemblyFormat = "attr-dict";
 }
 
-def Modelica_IfOp : BaseModelica_Op<"if", [NoTerminator]>
+def Modelica_IfOp : BaseModelica_Op<"if", [NoTerminator, RecursiveMemoryEffects]> 
 {
     let summary = "Algorithmic if-else construct.";
 
@@ -5193,7 +5214,7 @@ def Modelica_IfOp : BaseModelica_Op<"if", [NoTerminator]>
 }
 
 def Modelica_ForOp : BaseModelica_Op<"for",
-    [DeclareOpInterfaceMethods<LoopLikeOpInterface>]>
+    [DeclareOpInterfaceMethods<LoopLikeOpInterface>, RecursiveMemoryEffects]>
 {
     let summary = "For algorithmic loop.";
 
@@ -5237,10 +5258,8 @@ def Modelica_ForOp : BaseModelica_Op<"for",
     }];
 }
 
-def BaseModelica_WhileOp : BaseModelica_Op<"while",
-    [NoTerminator,
-    DeclareOpInterfaceMethods<LoopLikeOpInterface>]>
-{
+def BaseModelica_WhileOp : BaseModelica_Op<"while", 
+    [NoTerminator, DeclareOpInterfaceMethods<LoopLikeOpInterface>, RecursiveMemoryEffects]> {
     let summary = "While algorithmic loop.";
 
     let description = [{
@@ -5300,7 +5319,39 @@ def BaseModelica_ConditionOp : BaseModelica_Op<"condition",
         }]>
     ];
 }
+//===---------------------------------------------------------------------===//
+// String operations
+//===---------------------------------------------------------------------===//
 
+def BaseModelica_StringCastOp : BaseModelica_Op<"string_cast", [MemoryEffects<[MemAlloc]>]>
+{
+    let summary = "Cast a value to string type.";
+    
+    let description = [{
+        Cast a BaseModelica value (e.g. real, integer, boolean) to a string.
+        Corresponds to the Modelica `String(x)` built-in function.
+    }];
+
+    let arguments = (ins AnyType:$operand);
+    let results = (outs BaseModelicaString:$result);
+    
+    let assemblyFormat = "$operand attr-dict `:` type($operand) `->` type($result)";
+}
+
+def BaseModelica_StringConcatOp : BaseModelica_Op<"string_concat", [MemoryEffects<[MemAlloc]>]>
+{
+    let summary = "Concatenate two strings.";
+
+    let description = [{
+        Concatenate two string values.
+        Corresponds to the Modelica `+` operator for strings.
+    }];
+
+    let arguments = (ins BaseModelicaString:$lhs, BaseModelicaString:$rhs);
+    let results = (outs BaseModelicaString:$result);
+    
+    let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($lhs) `,` type($rhs) `->` type($result)";
+}
 //===---------------------------------------------------------------------===//
 // Utility operations
 //===---------------------------------------------------------------------===//

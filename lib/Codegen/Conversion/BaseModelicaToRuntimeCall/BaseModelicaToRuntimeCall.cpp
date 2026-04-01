@@ -52,7 +52,8 @@ BaseModelicaToRuntimeCallConversionPass::convertOperations() {
                       CosOp, CoshOp, DiagonalOp, DivTruncOp, ExpOp, FloorOp,
                       IdentityOp, IntegerOp, LinspaceOp, LogOp, Log10Op, OnesOp,
                       MaxOp, MinOp, ModOp, ProductOp, RemOp, SignOp, SinOp,
-                      SinhOp, SqrtOp, SumOp, SymmetricOp, TanOp, TanhOp,
+                      SinhOp, SqrtOp, StringCastOp, StringConcatOp, 
+                      SumOp, SymmetricOp, TanOp, TanhOp,
                       TransposeOp, ZerosOp>();
 
   target.addDynamicallyLegalOp<PowOp>([](PowOp op) {
@@ -61,6 +62,11 @@ BaseModelicaToRuntimeCallConversionPass::convertOperations() {
     }
 
     return false;
+  });
+
+  // 【新增】：拦截携带 StringType 的 ConstantOp，强制其进行底层转换
+  target.addDynamicallyLegalOp<ConstantOp>([](ConstantOp op) {
+    return !mlir::isa<StringType>(op.getResult().getType());
   });
 
   target.addIllegalOp<PrintOp>();
@@ -2293,6 +2299,94 @@ struct ZerosOpLowering : public RuntimeOpConversionPattern<ZerosOp> {
   }
 };
 
+struct ConstantOpStringLowering : public RuntimeOpConversionPattern<ConstantOp> {
+  using RuntimeOpConversionPattern<ConstantOp>::RuntimeOpConversionPattern;
+
+  mlir::LogicalResult
+  matchAndRewrite(ConstantOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rewriter) const override {
+    // 如果不是字符串常量，直接跳过
+    if (!mlir::isa<StringType>(op.getResult().getType())) {
+      return mlir::failure();
+    }
+
+    auto stringAttr = mlir::dyn_cast<mlir::StringAttr>(op.getValue());
+    if (!stringAttr) {
+      return mlir::failure();
+    }
+
+    // 【关键】：将高级的 bmodelica.constant 替换为底层的 runtime.string 指令
+    rewriter.replaceOpWithNewOp<mlir::runtime::StringOp>(
+        op, rewriter.getType<mlir::runtime::StringType>(), stringAttr.getValue());
+
+    return mlir::success();
+  }
+};
+
+struct StringCastOpLowering : public RuntimeOpConversionPattern<StringCastOp> {
+  using RuntimeOpConversionPattern<StringCastOp>::RuntimeOpConversionPattern;
+
+  mlir::LogicalResult
+  matchAndRewrite(StringCastOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rewriter) const override {
+    mlir::Location loc = op.getLoc();
+    mlir::Value operand = adaptor.getOperand();
+
+    llvm::SmallVector<mlir::Value, 1> arguments;
+    if (mlir::failed(addCallArgument(rewriter, loc, arguments, operand))) {
+      return mlir::failure();
+    }
+
+    // Create the call to the runtime library. (调用 string_convert)
+    mlir::Type requestedResultType =
+        getTypeConverter()->convertType(op.getResult().getType());
+
+    auto callee = getOrDeclareRuntimeFunction(
+        rewriter, op->getParentOfType<mlir::ModuleOp>(),
+        getMangledFunctionName("string_convert", requestedResultType, arguments),
+        requestedResultType, arguments);
+
+    auto callOp =
+        rewriter.create<mlir::runtime::CallOp>(loc, callee, arguments);
+
+    rewriter.replaceOp(op, callOp.getResult(0));
+    return mlir::success();
+  }
+};
+
+struct StringConcatOpLowering : public RuntimeOpConversionPattern<StringConcatOp> {
+  using RuntimeOpConversionPattern<StringConcatOp>::RuntimeOpConversionPattern;
+
+  mlir::LogicalResult
+  matchAndRewrite(StringConcatOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rewriter) const override {
+    mlir::Location loc = op.getLoc();
+    
+    llvm::SmallVector<mlir::Value, 2> arguments;
+    if (mlir::failed(addCallArgument(rewriter, loc, arguments, adaptor.getLhs()))) {
+      return mlir::failure();
+    }
+    if (mlir::failed(addCallArgument(rewriter, loc, arguments, adaptor.getRhs()))) {
+      return mlir::failure();
+    }
+
+    // Create the call to the runtime library. (调用 string_concat)
+    mlir::Type requestedResultType =
+        getTypeConverter()->convertType(op.getResult().getType());
+
+    auto callee = getOrDeclareRuntimeFunction(
+        rewriter, op->getParentOfType<mlir::ModuleOp>(),
+        getMangledFunctionName("string_concat", requestedResultType, arguments),
+        requestedResultType, arguments);
+
+    auto callOp =
+        rewriter.create<mlir::runtime::CallOp>(loc, callee, arguments);
+
+    rewriter.replaceOp(op, callOp.getResult(0));
+    return mlir::success();
+  }
+};
+
 struct AssertOpLowering : public RuntimeOpConversionPattern<AssertOp> {
   using RuntimeOpConversionPattern<AssertOp>::RuntimeOpConversionPattern;
 
@@ -2325,8 +2419,17 @@ struct AssertOpLowering : public RuntimeOpConversionPattern<AssertOp> {
     }
 
     // Message.
-    mlir::Value message = rewriter.create<mlir::runtime::StringOp>(
-        loc, rewriter.getType<mlir::runtime::StringType>(), op.getMessage());
+    mlir::Value message;
+    if (op.getMessage().has_value()) {
+      message = rewriter.create<mlir::runtime::StringOp>(
+          loc, rewriter.getType<mlir::runtime::StringType>(), op.getMessage().value());
+    } else {
+      message = adaptor.getMessageValue();
+    }
+
+    if (!message) {
+      return rewriter.notifyMatchFailure(op, "Missing both static message and dynamic messageValue");
+    }
 
     if (mlir::failed(addCallArgument(rewriter, loc, arguments, message))) {
       return mlir::failure();
@@ -2340,13 +2443,72 @@ struct AssertOpLowering : public RuntimeOpConversionPattern<AssertOp> {
       return mlir::failure();
     }
 
-    // Create the call to the runtime library.
+    // Create the call to the runtime library for assert.
     auto callee = getOrDeclareRuntimeFunction(
         rewriter, op->getParentOfType<mlir::ModuleOp>(),
         getMangledFunctionName("assert", {}, arguments), {}, arguments);
 
     auto callOp =
         rewriter.create<mlir::runtime::CallOp>(loc, callee, arguments);
+
+    // =========================================================================
+    // NEW: Liveness Analysis & Deallocation for intermediate strings
+    // =========================================================================
+    // 必须将插入点设置在 assert 调用之后，因为 assert 还需要使用这些字符串
+    rewriter.setInsertionPointAfter(callOp);
+
+    // 只有当 message 是动态生成的（即没有静态 op.getMessage()）时才需要释放
+    if (!op.getMessage().has_value() && message) {
+      llvm::SmallVector<mlir::Value, 4> stringsToFree;
+      llvm::SmallPtrSet<mlir::Operation*, 4> visited;
+      
+      // 递归函数：顺藤摸瓜寻找所有的 string_concat 和 string_convert
+      std::function<void(mlir::Value)> collectStrings = [&](mlir::Value v) {
+          if (!v) return;
+          auto definingOp = v.getDefiningOp();
+          if (!definingOp || visited.count(definingOp)) return;
+          visited.insert(definingOp);
+          
+          // 穿透类型转换节点（如果有的话）
+          if (mlir::isa<mlir::UnrealizedConversionCastOp>(definingOp)) {
+              for (auto operand : definingOp->getOperands()) {
+                  collectStrings(operand);
+              }
+              return;
+          }
+
+          // 如果是由 runtime::CallOp 产生的
+          if (auto call = mlir::dyn_cast<mlir::runtime::CallOp>(definingOp)) {
+              llvm::StringRef calleeName = call.getCallee();
+              if (calleeName.contains("string_concat") || calleeName.contains("string_convert")) {
+                  // 记录下这个产生的临时字符串，待会要 free 掉
+                  stringsToFree.push_back(v);
+                  // 继续向上层追溯它的输入参数（比如 concat 的 LHS 和 RHS）
+                  for (auto operand : call.getOperands()) {
+                      collectStrings(operand);
+                  }
+              }
+          }
+      };
+
+      // 从最终的 message 变量开始回溯
+      collectStrings(message);
+
+      // 为每一个捕获到的临时字符串，生成 free 调用
+      for (mlir::Value strVal : stringsToFree) {
+          llvm::SmallVector<mlir::Value, 1> freeArgs;
+          if (mlir::failed(addCallArgument(rewriter, loc, freeArgs, strVal))) {
+              continue;
+          }
+          // 声明并调用 C 运行时的 free 函数
+          auto freeCallee = getOrDeclareRuntimeFunction(
+              rewriter, op->getParentOfType<mlir::ModuleOp>(),
+              getMangledFunctionName("free", {}, freeArgs), {}, freeArgs);
+              
+          rewriter.create<mlir::runtime::CallOp>(loc, freeCallee, freeArgs);
+      }
+    }
+    // =========================================================================
 
     rewriter.replaceOp(op, callOp);
     return mlir::success();
@@ -2394,12 +2556,14 @@ void populateBaseModelicaToRuntimeCallConversionPatterns(
   patterns.insert<
       AbsOpLowering, AcosOpLowering, AsinOpLowering, AssertOpLowering,
       AtanOpLowering, Atan2OpLowering, CeilOpLowering, CosOpLowering,
+      ConstantOpStringLowering,
       CoshOpLowering, DiagonalOpLowering, DivTruncOpLowering, ExpOpLowering,
       FloorOpLowering, IdentityOpLowering, IntegerOpLowering,
       LinspaceOpLowering, LogOpLowering, Log10OpLowering, MaxOpScalarsLowering,
       MaxOpArrayLowering, MinOpScalarsLowering, MinOpArrayLowering,
       ModOpLowering, OnesOpLowering, ProductOpLowering, RemOpLowering,
       SignOpLowering, SinOpLowering, SinhOpLowering, SqrtOpLowering,
+      StringCastOpLowering, StringConcatOpLowering,
       SumOpLowering, SymmetricOpLowering, TanOpLowering, TanhOpLowering,
       TransposeOpLowering, ZerosOpLowering>(typeConverter, context,
                                             symbolTableCollection);

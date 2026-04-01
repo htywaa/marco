@@ -324,7 +324,26 @@ int64_t Token::getInt() const { return std::get<int64_t>(value); }
 
 double Token::getFloat() const { return std::get<double>(value); }
 
-std::string toString(const Token &obj) { return toString(obj.getKind()); }
+std::string toString(const Token &obj) { 
+  std::string kindStr = toString(obj.getKind());
+
+  // LLVM 禁用了异常，严格根据类型提取实际值
+  switch (obj.getKind()) {
+  case TokenKind::Identifier:
+  case TokenKind::String:
+    return kindStr + " (value: \"" + obj.getString() + "\")";
+  case TokenKind::Error:
+    // 直接输出 StateMachine 传过来的详细 error 描述
+    return kindStr + " (details: " + obj.getString() + ")";
+  case TokenKind::Integer:
+    return kindStr + " (value: " + std::to_string(obj.getInt()) + ")";
+  case TokenKind::FloatingPoint:
+    return kindStr + " (value: " + std::to_string(obj.getFloat()) + ")";
+  default:
+    // 其他纯符号类 Token 没有内部值，直接返回符号名
+    return kindStr;
+  }
+}
 
 llvm::raw_ostream &operator<<(llvm::raw_ostream &os, const Token &obj) {
   return os << obj.getKind();

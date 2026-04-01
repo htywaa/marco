@@ -1,4 +1,5 @@
 #include "marco/Codegen/Conversion/BaseModelicaCommon/LLVMTypeConverter.h"
+#include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 
 using namespace ::mlir::bmodelica;
 

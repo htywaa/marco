@@ -309,4 +309,14 @@ def RangeType : BaseModelica_Type<"Range", [IterableTypeInterface]>
     let assemblyFormat = "$inductionType";
 }
 
+// 添加 StringType 的定义
+def BaseModelica_StringType : BaseModelica_Type<"String"> {
+  // 在内部指定汇编表示时的简称 (即 !modelica.string)
+  let mnemonic = "string"; 
+  
+  let summary = "BaseModelica string type";
+  let description = [{
+    The `string` type represents a Modelica string value.
+  }];
+}
 #endif // MARCO_DIALECT_BASEMODELICA_IR_BASEMODELICATYPES_TD

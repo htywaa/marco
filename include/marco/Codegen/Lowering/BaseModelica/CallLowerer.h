@@ -149,6 +149,7 @@ private:
   std::optional<Results> zeros(const ast::bmodelica::Call &call);
 
   std::optional<Results> builtinAssert(const ast::bmodelica::Call &call);
+  std::optional<Results> stringCast(const ast::bmodelica::Call &call);
 
   std::optional<Results> reduction(const ast::bmodelica::Call &call,
                                    llvm::StringRef action);

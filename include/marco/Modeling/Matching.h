@@ -1488,13 +1488,21 @@ public:
   /// Returns true if a full match is obtained, false otherwise.
   bool match(llvm::SmallVectorImpl<MatchingSolution> &result,
              const MatchingOptions &options = MatchingOptions()) {
+    llvm::SmallVector<typename Variable::Id, 4> dummyUnmatchedVars;
+    return match(result, dummyUnmatchedVars, options);
+  }
+
+  /// [新增重载] Compute a maximum matching and collect unmatched variables if failed.
+  bool match(llvm::SmallVectorImpl<MatchingSolution> &result,
+             llvm::SmallVectorImpl<typename Variable::Id> &unmatchedVars,
+             const MatchingOptions &options = MatchingOptions()) {
     assert(options.scalarAccessThreshold >= 0 &&
            "The scalarization threshold must be greater or equal to zero");
 
     std::lock_guard<std::mutex> lockGuard(mutex);
     MatchingSolutions matchingSolutions;
 
-    if (!match(matchingSolutions, options)) {
+    if (!match(matchingSolutions, unmatchedVars, options)) {
       return false;
     }
 
@@ -1508,8 +1516,9 @@ public:
     return true;
   }
 
-private:
+  private:
   bool match(MatchingSolutions &matchingSolutions,
+             llvm::SmallVectorImpl<typename Variable::Id> &unmatchedVars,
              const MatchingOptions &options) {
     if (options.enableLeafNodesSimplification) {
       matchLeafNodes();
@@ -1525,13 +1534,26 @@ private:
         MatchingOptions disabledScalarizationOptions(options);
         disabledScalarizationOptions.enableScalarization = false;
 
-        return scalarGraph->match(matchingSolutions,
+        // 注意这里将 unmatchedVars 向下传递
+        return scalarGraph->match(matchingSolutions, unmatchedVars,
                                   disabledScalarizationOptions);
       }
     }
 
     // Apply the generic matching algorithm.
     if (!unmatchedGraph.applyHK()) {
+      // [新增核心逻辑]：当二分图最大匹配无法闭合时，提取未被匹配的状态变量
+      for (VertexDescriptor variableDescriptor :
+           llvm::make_range(unmatchedGraph.getVariablesBeginIt(),
+                            unmatchedGraph.getVariablesEndIt())) {
+        const Variable &variable =
+            unmatchedGraph.getVariableFromDescriptor(variableDescriptor);
+            
+        // 如果该变量还有未被匹配的维度/自由度，将其加入情报收集列表
+        if (!variable.getUnmatched().empty()) {
+          unmatchedVars.push_back(variable.getId());
+        }
+      }
       return false;
     }
 

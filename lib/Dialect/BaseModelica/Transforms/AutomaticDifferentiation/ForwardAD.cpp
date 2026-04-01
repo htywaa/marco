@@ -60,6 +60,56 @@ std::optional<FunctionOp> createFunctionPartialDerivative(
     mlir::OpBuilder &builder,
     mlir::SymbolTableCollection &symbolTableCollection, State &state,
     FunctionOp functionOp, llvm::StringRef derivativeName) {
+  // =====================================================================
+  // 拦截逻辑：优先使用用户在 annotation(derivative=...) 中定义的导数函数
+  // =====================================================================
+  if (auto derivativeAttr = functionOp.getDerivativeAttr()) {
+    llvm::StringRef rawName = derivativeAttr.getName();
+    std::string mangledName = "_M" + rawName.str();
+    
+    // 生成 MLIR 识别的字符串属性
+    mlir::StringAttr rawNameAttr = mlir::StringAttr::get(functionOp.getContext(), rawName);
+    mlir::StringAttr mangledNameAttr = mlir::StringAttr::get(functionOp.getContext(), mangledName);
+    
+    // 获取当前函数所在的最近一层作用域（例如 package 或 model）
+    mlir::Operation *parentSymbolTable = functionOp->getParentWithTrait<mlir::OpTrait::SymbolTable>();
+    FunctionOp customDerFunc = nullptr;
+
+    // 1. 优先在“当前作用域”内就近查找（解决 simulation0 中 package 嵌套的问题）
+    if (parentSymbolTable) {
+      customDerFunc = symbolTableCollection.lookupSymbolIn<FunctionOp>(
+          parentSymbolTable, rawNameAttr);
+          
+      if (!customDerFunc) {
+        customDerFunc = symbolTableCollection.lookupSymbolIn<FunctionOp>(
+            parentSymbolTable, mangledNameAttr);
+      }
+    }
+
+    // 2. 作为兜底，如果在当前作用域找不到，再从顶层进行“全局查找”
+    if (!customDerFunc) {
+      auto moduleOp = functionOp->getParentOfType<mlir::ModuleOp>();
+      
+      auto rawSymbolRef = mlir::SymbolRefAttr::get(functionOp.getContext(), rawName);
+      customDerFunc = resolveSymbol<FunctionOp>(moduleOp, symbolTableCollection, rawSymbolRef);
+      
+      if (!customDerFunc) {
+        auto mangledSymbolRef = mlir::SymbolRefAttr::get(functionOp.getContext(), mangledName);
+        customDerFunc = resolveSymbol<FunctionOp>(moduleOp, symbolTableCollection, mangledSymbolRef);
+      }
+    }
+
+    if (customDerFunc) {
+      // 找到了用户自定义的导数函数，直接返回，跳过自动求导
+      return customDerFunc;
+    } else {
+      functionOp.emitOpError() << "Derivative function '" 
+                               << derivativeAttr.getName() 
+                               << "' specified in annotation was not found.";
+      return std::nullopt;
+    }
+  }
+  // =====================================================================
   mlir::OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointAfter(functionOp);
 
@@ -305,6 +355,56 @@ std::optional<FunctionOp> createFunctionTimeDerivative(
     mlir::SymbolTableCollection &symbolTableCollection, State &state,
     FunctionOp functionOp, uint64_t functionOrder,
     llvm::StringRef derivativeName, uint64_t derivativeOrder) {
+  // =====================================================================
+  // 拦截逻辑：优先使用用户在 annotation(derivative=...) 中定义的导数函数
+  // =====================================================================
+  if (auto derivativeAttr = functionOp.getDerivativeAttr()) {
+    llvm::StringRef rawName = derivativeAttr.getName();
+    std::string mangledName = "_M" + rawName.str();
+    
+    // 生成 MLIR 识别的字符串属性
+    mlir::StringAttr rawNameAttr = mlir::StringAttr::get(functionOp.getContext(), rawName);
+    mlir::StringAttr mangledNameAttr = mlir::StringAttr::get(functionOp.getContext(), mangledName);
+    
+    // 获取当前函数所在的最近一层作用域（例如 package 或 model）
+    mlir::Operation *parentSymbolTable = functionOp->getParentWithTrait<mlir::OpTrait::SymbolTable>();
+    FunctionOp customDerFunc = nullptr;
+
+    // 1. 优先在“当前作用域”内就近查找（解决 simulation0 中 package 嵌套的问题）
+    if (parentSymbolTable) {
+      customDerFunc = symbolTableCollection.lookupSymbolIn<FunctionOp>(
+          parentSymbolTable, rawNameAttr);
+          
+      if (!customDerFunc) {
+        customDerFunc = symbolTableCollection.lookupSymbolIn<FunctionOp>(
+            parentSymbolTable, mangledNameAttr);
+      }
+    }
+
+    // 2. 作为兜底，如果在当前作用域找不到，再从顶层进行“全局查找”
+    if (!customDerFunc) {
+      auto moduleOp = functionOp->getParentOfType<mlir::ModuleOp>();
+      
+      auto rawSymbolRef = mlir::SymbolRefAttr::get(functionOp.getContext(), rawName);
+      customDerFunc = resolveSymbol<FunctionOp>(moduleOp, symbolTableCollection, rawSymbolRef);
+      
+      if (!customDerFunc) {
+        auto mangledSymbolRef = mlir::SymbolRefAttr::get(functionOp.getContext(), mangledName);
+        customDerFunc = resolveSymbol<FunctionOp>(moduleOp, symbolTableCollection, mangledSymbolRef);
+      }
+    }
+
+    if (customDerFunc) {
+      // 找到了用户自定义的导数函数，直接返回，跳过自动求导
+      return customDerFunc;
+    } else {
+      functionOp.emitOpError() << "Derivative function '" 
+                               << derivativeAttr.getName() 
+                               << "' specified in annotation was not found.";
+      return std::nullopt;
+    }
+  }
+  // =====================================================================
   // TODO support the generation of higher derivatives
   assert(derivativeOrder == functionOrder + 1);
 

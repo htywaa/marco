@@ -718,14 +718,14 @@ mlir::LogicalResult TensorExtractOp::verify() {
 
   for (size_t i = 0; i < indicesAmount; ++i) {
     if (auto constantOp = getIndices()[i].getDefiningOp<ConstantOp>()) {
-      if (auto index =
-              getScalarAttributeValue<int64_t>(constantOp.getValue())) {
+      if (auto index = getScalarAttributeValue<int64_t>(constantOp.getValue())) {
         if (*index < 0) {
           return emitOpError() << "invalid index (" << *index << ")";
         }
 
+        // 修复：增加 dimSize != mlir::ShapedType::kDynamic 的判断
         if (int64_t dimSize = getTensor().getType().getDimSize(i);
-            *index >= dimSize) {
+            dimSize != mlir::ShapedType::kDynamic && *index >= dimSize) {
           return emitOpError() << "out of bounds access (index = " << *index
                                << ", dimension = " << dimSize << ")";
         }
@@ -1028,7 +1028,9 @@ mlir::LogicalResult LoadOp::verify() {
           return emitOpError() << "invalid index (" << *index << ")";
         }
 
-        if (int64_t dimSize = getArrayType().getDimSize(i); *index >= dimSize) {
+        // 修复：排除动态维度的误判
+        if (int64_t dimSize = getArrayType().getDimSize(i); 
+            dimSize != ArrayType::kDynamic && *index >= dimSize) {
           return emitOpError() << "out of bounds access (index = " << *index
                                << ", dimension = " << dimSize << ")";
         }
@@ -1126,7 +1128,9 @@ mlir::LogicalResult StoreOp::verify() {
           return emitOpError() << "invalid index (" << *index << ")";
         }
 
-        if (int64_t dimSize = getArrayType().getDimSize(i); *index >= dimSize) {
+        // 修复：排除动态维度的误判
+        if (int64_t dimSize = getArrayType().getDimSize(i); 
+            dimSize != ArrayType::kDynamic && *index >= dimSize) {
           return emitOpError() << "out of bounds access (index = " << *index
                                << ", dimension = " << dimSize << ")";
         }
@@ -11502,4 +11506,20 @@ mlir::OpFoldResult CastOp::fold(FoldAdaptor adaptor) {
 
   return {};
 }
-} // namespace mlir::bmodelica
+} 
+//===---------------------------------------------------------------------===//
+// AssertOp
+//===---------------------------------------------------------------------===//
+
+namespace mlir::bmodelica {
+  mlir::LogicalResult AssertOp::verify() {
+    bool hasMessage = getMessage().has_value();
+    bool hasMessageValue = getMessageValue() != nullptr;
+  
+    if (hasMessage == hasMessageValue) {
+      return emitOpError() << "requires exactly one of 'message' or 'messageValue' to be specified.";
+    }
+  
+    return mlir::success();
+  }
+  } // namespace mlir::bmodelica

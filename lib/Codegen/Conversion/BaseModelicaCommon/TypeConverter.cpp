@@ -1,5 +1,6 @@
 #include "marco/Codegen/Conversion/BaseModelicaCommon/TypeConverter.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "marco/Dialect/Runtime/IR/Runtime.h"
 
 using namespace ::mlir::bmodelica;
 
@@ -23,6 +24,10 @@ TypeConverter::TypeConverter(mlir::MLIRContext *context,
       [&](UnrankedArrayType type) { return convertUnrankedArrayType(type); });
 
   addConversion([&](mlir::TensorType type) { return convertTensorType(type); });
+
+  addConversion([](bmodelica::StringType type) {
+    return mlir::runtime::StringType::get(type.getContext());
+  });
 
   auto addUnrealizedCast = [](mlir::OpBuilder &builder, mlir::Type type,
                               mlir::ValueRange inputs,

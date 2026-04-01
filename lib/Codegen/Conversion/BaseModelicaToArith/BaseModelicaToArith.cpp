@@ -2112,7 +2112,7 @@ mlir::LogicalResult BaseModelicaToArithConversionPass::convertOperations() {
 
   target.addDynamicallyLegalOp<ConstantOp>([](ConstantOp op) {
     mlir::Type resultType = op.getResult().getType();
-    return mlir::isa<ArrayType, RangeType>(resultType);
+    return mlir::isa<ArrayType, RangeType, StringType>(resultType);
   });
 
   target.addIllegalOp<NegateOp, AddOp, AddEWOp, SubOp, SubEWOp, MulOp, MulEWOp,

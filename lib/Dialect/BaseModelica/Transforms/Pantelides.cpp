@@ -27,6 +27,9 @@ class State {
   llvm::DenseMap<EquationInstanceOp, EquationBridge::Id> equationIds;
   llvm::DenseMap<EquationInstanceOp, EquationInstanceOp> equationDerivatives;
 
+  // [新增]：用于追踪插入到 initial 块中的派生方程
+  llvm::DenseMap<EquationInstanceOp, EquationInstanceOp> initialEquationDerivatives;
+
 public:
   PantelidesGraph &getGraph() {
     assert(graph && "Graph not set");
@@ -87,6 +90,20 @@ public:
   void setEquationDerivative(EquationInstanceOp equationOp,
                              EquationInstanceOp derivativeEquationOp) {
     equationDerivatives[equationOp] = derivativeEquationOp;
+  }
+  // [新增]：获取和设置 Initial 块中的派生方程
+  std::optional<EquationInstanceOp>
+  getInitialEquationDerivative(EquationInstanceOp equationOp) {
+    if (auto it = initialEquationDerivatives.find(equationOp);
+        it != initialEquationDerivatives.end()) {
+      return it->second;
+    }
+    return std::nullopt;
+  }
+
+  void setInitialEquationDerivative(EquationInstanceOp equationOp,
+                                    EquationInstanceOp derivativeEquationOp) {
+    initialEquationDerivatives[equationOp] = derivativeEquationOp;
   }
 };
 } // namespace
@@ -272,6 +289,7 @@ EquationBridge *differentiateEquation(mlir::RewriterBase &rewriter,
     llvm::dbgs() << "\n";
   });
 
+  // 1. 如果该方程已经被求过导，直接更新 indices 即可
   if (auto derivative = state.getEquationDerivative(equation->getOp())) {
     EquationInstanceOp derivedEquationOp = *derivative;
 
@@ -281,42 +299,66 @@ EquationBridge *differentiateEquation(mlir::RewriterBase &rewriter,
       llvm::dbgs() << "\n";
     });
 
-    // Add the derived indices.
+    // Update dynamic equation indices
     assert(equation->getOriginalRank() != 0);
-    derivedEquationOp.setIndices(derivedEquationOp.getProperties().indices +
-                                 indices);
+    derivedEquationOp.setIndices(derivedEquationOp.getProperties().indices + indices);
 
-    // Return the already existing equation.
-    assert(
-        state.getStorage().hasEquation(state.getEquationId(derivedEquationOp)));
+    // [新增] 同步更新 Initial 块中衍生方程的 indices
+    if (auto initialDerivative = state.getInitialEquationDerivative(equation->getOp())) {
+      EquationInstanceOp initialDerivedOp = *initialDerivative;
+      initialDerivedOp.setIndices(initialDerivedOp.getProperties().indices + indices);
+    }
 
-    return &state.getStorage().getEquation(
-        state.getEquationId(derivedEquationOp));
+    assert(state.getStorage().hasEquation(state.getEquationId(derivedEquationOp)));
+    return &state.getStorage().getEquation(state.getEquationId(derivedEquationOp));
   }
 
   mlir::OpBuilder::InsertionGuard guard(rewriter);
   rewriter.setInsertionPointAfter(equation->getOp());
 
-  // Derive the equation body.
+  // 2. 核心：通过 AD (自动微分) 生成求导后的方程模板 (Template)
   EquationTemplateOp derivedTemplateOp =
       ad::forward::createEquationTimeDerivative(
           rewriter, symbolTables, state.getADState(),
           equation->getOp().getTemplate());
 
-  assert(derivedTemplateOp != nullptr &&
-         "Can't create time derivative of equation");
+  assert(derivedTemplateOp != nullptr && "Can't create time derivative of equation");
 
-  // Create the equation instance.
+  // 3. 为 Dynamic 块实例化求导方程 (原有逻辑)
   rewriter.setInsertionPointAfter(equation->getOp());
-
   auto instanceOp = rewriter.create<EquationInstanceOp>(
       equation->getOp().getLoc(), derivedTemplateOp);
 
   if (equation->getOriginalRank() != 0) {
     instanceOp.setIndices(indices);
   }
-
   state.setEquationDerivative(equation->getOp(), instanceOp);
+
+  // ---------------------------------------------------------
+  // [新增核心修复]：将生成的衍生方程同步插入到 Initial 块中！
+  ModelOp modelOp = equation->getOp()->getParentOfType<ModelOp>();
+  InitialOp initialOp;
+  for (auto op : modelOp.getOps<InitialOp>()) {
+    initialOp = op;
+    break;
+  }
+
+  if (initialOp) {
+    // 切换插入点到 InitialOp 的内部末尾
+    rewriter.setInsertionPointToEnd(initialOp.getBody());
+    
+    // 创建一个一模一样的 EquationInstanceOp
+    auto initialInstanceOp = rewriter.create<EquationInstanceOp>(
+        equation->getOp().getLoc(), derivedTemplateOp);
+        
+    if (equation->getOriginalRank() != 0) {
+      initialInstanceOp.setIndices(indices);
+    }
+    
+    // 记录到 state 中，方便后续索引扩展时同步更新
+    state.setInitialEquationDerivative(equation->getOp(), initialInstanceOp);
+  }
+  // ---------------------------------------------------------
 
   LLVM_DEBUG({
     llvm::dbgs() << "Differentiated equation: ";

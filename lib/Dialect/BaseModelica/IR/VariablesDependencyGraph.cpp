@@ -68,8 +68,12 @@ void VariablesDependencyGraph::discoverDependencies() {
 
     auto variableOp = mlir::cast<VariableOp>(variable);
 
+    // 【修复】：用 find 替代 []，避免隐式生成 graph=nullptr 的空节点
     for (llvm::StringRef dependency : getDependencies(variableOp)) {
-      children.insert(nodesByName[dependency]);
+      auto it = nodesByName.find(dependency);
+      if (it != nodesByName.end()) {
+        children.insert(it->second);
+      }
     }
   }
 }
